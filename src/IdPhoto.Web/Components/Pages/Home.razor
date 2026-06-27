@@ -1,0 +1,495 @@
+@page "/"
+@page "/jobs/{PublicId:guid}"
+@rendermode InteractiveServer
+@using System.Text.Json
+@using IdPhoto.Contracts
+@inject IHttpClientFactory HttpClientFactory
+@inject IJSRuntime JS
+@inject NavigationManager Navigation
+@implements IAsyncDisposable
+
+<PageTitle>Hungarian ID Photo</PageTitle>
+
+<section class="shell">
+    <header class="hero">
+        <p class="eyebrow">Hungarian ID photo</p>
+        <h1>Upload, crop, preview.</h1>
+        <p>Start with a mobile photo and create a 35:45 preview for the first milestone.</p>
+    </header>
+
+    <div class="workspace">
+        <section class="panel upload-panel">
+            <h2>1. Photo</h2>
+            <input @ref="photoInput"
+                   type="file"
+                   accept="image/png,image/jpeg,image/webp"
+                   @onchange="UploadPhoto" />
+
+            @if (!string.IsNullOrWhiteSpace(errorMessage))
+            {
+                <p class="message error">@errorMessage</p>
+            }
+
+            @if (isBusy)
+            {
+                <p class="message">Working...</p>
+            }
+        </section>
+
+        @if (job is not null)
+        {
+            <section class="panel">
+                <h2>2. Crop</h2>
+                <p class="message">Return to this job: <a class="inline-link" href="@JobUrl">@JobUrl</a></p>
+                <div class="crop-stage"
+                     @ref="cropStage"
+                     style="@CropStageStyle">
+                    <img src="@OriginalImageUrl" alt="Uploaded original" />
+                    <div class="crop-box" style="@CropBoxStyle">
+                        <span class="rule vertical"></span>
+                        <span class="rule horizontal first"></span>
+                        <span class="rule horizontal second"></span>
+                        <span class="resize-handle top-left" data-handle="top-left"></span>
+                        <span class="resize-handle top-right" data-handle="top-right"></span>
+                        <span class="resize-handle bottom-left" data-handle="bottom-left"></span>
+                        <span class="resize-handle bottom-right" data-handle="bottom-right"></span>
+                    </div>
+                </div>
+                <p class="message">Drag the 35:45 frame to move it. Drag a corner to resize it while keeping the ratio.</p>
+
+                <dl class="metrics">
+                    <div>
+                        <dt>Original</dt>
+                        <dd>@job.OriginalFile?.PixelWidth x @job.OriginalFile?.PixelHeight px</dd>
+                    </div>
+                    <div>
+                        <dt>Crop</dt>
+                        <dd>@cropWidth x @cropHeight px</dd>
+                    </div>
+                </dl>
+
+                <button class="primary" @onclick="GeneratePreview" disabled="@isBusy">Generate preview</button>
+            </section>
+        }
+
+        @if (job?.PreviewFile is not null)
+        {
+            <section class="panel">
+                <h2>3. Preview</h2>
+                <div class="preview-frame">
+                    <img src="@PreviewImageUrl" alt="Generated 35:45 preview" />
+                </div>
+                <p class="message success">Preview ready: @job.PreviewFile.PixelWidth x @job.PreviewFile.PixelHeight px</p>
+                <div class="output-actions">
+                    <button class="primary" @onclick="DownloadDigitalOutput" disabled="@isBusy">Download digital JPG</button>
+                    <button class="secondary" @onclick="DownloadPrintSheet" disabled="@isBusy">Download 10x15 print sheet</button>
+                </div>
+            </section>
+        }
+    </div>
+</section>
+
+@code {
+    private const long MaxUploadBytes = 12 * 1024 * 1024;
+    private const int MinCropHeight = 120;
+    private const double DefaultCropHeightRatio = 0.45;
+    [Parameter]
+    public Guid? PublicId { get; set; }
+
+    private PhotoJobResponse? job;
+    private string? errorMessage;
+    private bool isBusy;
+    private int cropX;
+    private int cropY;
+    private int cropWidth;
+    private int cropHeight;
+    private ElementReference photoInput;
+    private ElementReference cropStage;
+    private IJSObjectReference? cropperModule;
+    private DotNetObjectReference<Home>? dotNetReference;
+    private Guid? initializedCropperForJob;
+
+    private HttpClient Api => HttpClientFactory.CreateClient("IdPhoto.Api");
+
+    private string OriginalImageUrl => job is null ? string.Empty : $"{Api.BaseAddress}api/photo-jobs/{job.PublicId}/files/original";
+
+    private string PreviewImageUrl => job is null ? string.Empty : $"{Api.BaseAddress}api/photo-jobs/{job.PublicId}/files/preview?ts={job.UpdatedAtUtc.Ticks}";
+
+    private string DigitalDownloadUrl => job is null ? string.Empty : $"{Api.BaseAddress}api/photo-jobs/{job.PublicId}/files/digital";
+
+    private string PrintSheetDownloadUrl => job is null ? string.Empty : $"{Api.BaseAddress}api/photo-jobs/{job.PublicId}/files/print-sheet";
+
+    private string JobUrl => job is null
+        ? string.Empty
+        : Navigation.ToAbsoluteUri($"/jobs/{job.PublicId}").ToString();
+
+    private int OriginalWidth => job?.OriginalFile?.PixelWidth ?? 0;
+
+    private int OriginalHeight => job?.OriginalFile?.PixelHeight ?? 0;
+
+    private int MaxCropHeight => OriginalWidth == 0 || OriginalHeight == 0
+        ? MinCropHeight
+        : Math.Max(MinCropHeight, Math.Min(OriginalHeight, OriginalWidth * 45 / 35));
+
+    private int MaxX => Math.Max(0, OriginalWidth - cropWidth);
+
+    private int MaxY => Math.Max(0, OriginalHeight - cropHeight);
+
+    private string CropStageStyle => OriginalWidth == 0 || OriginalHeight == 0
+        ? string.Empty
+        : $"aspect-ratio: {OriginalWidth} / {OriginalHeight}; max-width: min(100%, calc(62vh * {OriginalWidth} / {OriginalHeight}));";
+
+    private string CropBoxStyle => OriginalWidth == 0 || OriginalHeight == 0
+        ? string.Empty
+        : $"--crop-x: {Percent(cropX, OriginalWidth)}%; --crop-y: {Percent(cropY, OriginalHeight)}%; --crop-w: {Percent(cropWidth, OriginalWidth)}%; --crop-h: {Percent(cropHeight, OriginalHeight)}%;";
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (PublicId is null)
+        {
+            job = null;
+            errorMessage = null;
+            initializedCropperForJob = null;
+            return;
+        }
+
+        if (job?.PublicId == PublicId)
+        {
+            return;
+        }
+
+        errorMessage = null;
+        isBusy = true;
+
+        try
+        {
+            var response = await Api.GetAsync($"api/photo-jobs/{PublicId}");
+
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                job = null;
+                errorMessage = "This photo job could not be found. Start a new upload to create another one.";
+                return;
+            }
+
+            if (!response.IsSuccessStatusCode)
+            {
+                job = null;
+                errorMessage = await response.Content.ReadAsStringAsync();
+                return;
+            }
+
+            job = await response.Content.ReadFromJsonAsync<PhotoJobResponse>();
+            RehydrateCrop();
+            initializedCropperForJob = null;
+        }
+        catch (Exception exception)
+        {
+            job = null;
+            errorMessage = exception.Message;
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (job is null || initializedCropperForJob == job.PublicId)
+        {
+            return;
+        }
+
+        cropperModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "/cropper.js");
+        dotNetReference ??= DotNetObjectReference.Create(this);
+        await cropperModule.InvokeVoidAsync("attachCropper", cropStage, dotNetReference);
+        initializedCropperForJob = job.PublicId;
+    }
+
+    private async Task UploadPhoto()
+    {
+        errorMessage = null;
+        isBusy = true;
+
+        try
+        {
+            cropperModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "/cropper.js");
+            var uploadResult = await cropperModule.InvokeAsync<BrowserUploadResult>(
+                "uploadSelectedPhoto",
+                photoInput,
+                $"{Api.BaseAddress}api/photo-jobs",
+                MaxUploadBytes);
+
+            if (!uploadResult.Ok)
+            {
+                errorMessage = uploadResult.Body;
+                return;
+            }
+
+            var created = JsonSerializer.Deserialize<CreatePhotoJobResponse>(
+                uploadResult.Body,
+                new JsonSerializerOptions(JsonSerializerDefaults.Web));
+
+            if (created is null)
+            {
+                errorMessage = "The API returned an empty response.";
+                return;
+            }
+
+            job = await Api.GetFromJsonAsync<PhotoJobResponse>($"api/photo-jobs/{created.PublicId}");
+            SetDefaultCrop();
+            initializedCropperForJob = null;
+            Navigation.NavigateTo($"/jobs/{created.PublicId}", replace: true);
+        }
+        catch (Exception exception)
+        {
+            errorMessage = exception.Message;
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    private async Task GeneratePreview()
+    {
+        if (job is null)
+        {
+            return;
+        }
+
+        errorMessage = null;
+        isBusy = true;
+
+        try
+        {
+            if (!await SaveCurrentCrop())
+            {
+                return;
+            }
+
+            var previewResponse = await Api.PostAsync($"api/photo-jobs/{job.PublicId}/preview", null);
+
+            if (!previewResponse.IsSuccessStatusCode)
+            {
+                errorMessage = await previewResponse.Content.ReadAsStringAsync();
+                return;
+            }
+
+            job = await previewResponse.Content.ReadFromJsonAsync<PhotoJobResponse>();
+        }
+        catch (Exception exception)
+        {
+            errorMessage = exception.Message;
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    private async Task DownloadDigitalOutput()
+    {
+        if (job is null)
+        {
+            return;
+        }
+
+        errorMessage = null;
+        isBusy = true;
+
+        try
+        {
+            if (!await SaveCurrentCrop())
+            {
+                return;
+            }
+
+            var response = await Api.PostAsync($"api/photo-jobs/{job.PublicId}/digital", null);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                errorMessage = await response.Content.ReadAsStringAsync();
+                return;
+            }
+
+            job = await response.Content.ReadFromJsonAsync<PhotoJobResponse>();
+            await TriggerDownload(DigitalDownloadUrl);
+        }
+        catch (Exception exception)
+        {
+            errorMessage = exception.Message;
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    private async Task DownloadPrintSheet()
+    {
+        if (job is null)
+        {
+            return;
+        }
+
+        errorMessage = null;
+        isBusy = true;
+
+        try
+        {
+            if (!await SaveCurrentCrop())
+            {
+                return;
+            }
+
+            var response = await Api.PostAsync($"api/photo-jobs/{job.PublicId}/print-sheet", null);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                errorMessage = await response.Content.ReadAsStringAsync();
+                return;
+            }
+
+            job = await response.Content.ReadFromJsonAsync<PhotoJobResponse>();
+            await TriggerDownload(PrintSheetDownloadUrl);
+        }
+        catch (Exception exception)
+        {
+            errorMessage = exception.Message;
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    private async Task<bool> SaveCurrentCrop()
+    {
+        if (job is null)
+        {
+            return false;
+        }
+
+        ClampCrop();
+        var cropResponse = await Api.PutAsJsonAsync(
+            $"api/photo-jobs/{job.PublicId}/crop",
+            new CropRequest(cropX, cropY, cropWidth, cropHeight));
+
+        if (!cropResponse.IsSuccessStatusCode)
+        {
+            errorMessage = await cropResponse.Content.ReadAsStringAsync();
+            return false;
+        }
+
+        job = await cropResponse.Content.ReadFromJsonAsync<PhotoJobResponse>() ?? job;
+        return true;
+    }
+
+    private async Task TriggerDownload(string url)
+    {
+        cropperModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "/cropper.js");
+        await cropperModule.InvokeVoidAsync("triggerFileDownload", url);
+    }
+
+    private void SetDefaultCrop()
+    {
+        if (job?.OriginalFile is null)
+        {
+            return;
+        }
+
+        cropHeight = Math.Max(MinCropHeight, (int)Math.Round(MaxCropHeight * DefaultCropHeightRatio));
+        cropWidth = cropHeight * 35 / 45;
+        cropX = Math.Max(0, (OriginalWidth - cropWidth) / 2);
+        cropY = Math.Max(0, (OriginalHeight - cropHeight) / 2);
+    }
+
+    private void RehydrateCrop()
+    {
+        if (job?.Crop is null)
+        {
+            SetDefaultCrop();
+            return;
+        }
+
+        cropX = job.Crop.X;
+        cropY = job.Crop.Y;
+        cropWidth = job.Crop.Width;
+        cropHeight = job.Crop.Height;
+        ClampCrop();
+    }
+
+    private void ClampCrop()
+    {
+        cropHeight = Math.Clamp(cropHeight, MinCropHeight, MaxCropHeight);
+        cropWidth = cropHeight * 35 / 45;
+        cropX = Math.Clamp(cropX, 0, MaxX);
+        cropY = Math.Clamp(cropY, 0, MaxY);
+    }
+
+    [JSInvokable]
+    public Task UpdateCropPosition(double leftPercent, double topPercent)
+    {
+        if (OriginalWidth == 0 || OriginalHeight == 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        cropX = (int)Math.Round(OriginalWidth * leftPercent);
+        cropY = (int)Math.Round(OriginalHeight * topPercent);
+        ClampCrop();
+        StateHasChanged();
+
+        return Task.CompletedTask;
+    }
+
+    [JSInvokable]
+    public Task UpdateCrop(double leftPercent, double topPercent, double widthPercent, double heightPercent)
+    {
+        if (OriginalWidth == 0 || OriginalHeight == 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        cropX = (int)Math.Round(OriginalWidth * leftPercent);
+        cropY = (int)Math.Round(OriginalHeight * topPercent);
+        cropWidth = (int)Math.Round(OriginalWidth * widthPercent);
+        cropHeight = (int)Math.Round(OriginalHeight * heightPercent);
+        ClampCrop();
+        StateHasChanged();
+
+        return Task.CompletedTask;
+    }
+
+    private static string Percent(int value, int total)
+    {
+        if (total <= 0)
+        {
+            return "0";
+        }
+
+        return (value * 100d / total).ToString("0.####", System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private sealed record BrowserUploadResult(bool Ok, int Status, string Body);
+
+    public async ValueTask DisposeAsync()
+    {
+        dotNetReference?.Dispose();
+
+        if (cropperModule is not null)
+        {
+            try
+            {
+                await cropperModule.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // The browser tab/circuit may already be gone during normal navigation or tab close.
+            }
+        }
+    }
+
+}

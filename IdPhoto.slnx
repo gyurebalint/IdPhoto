@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/IdPhoto.Api/IdPhoto.Api.csproj" />
+    <Project Path="src/IdPhoto.Contracts/IdPhoto.Contracts.csproj" />
+    <Project Path="src/IdPhoto.Processing/IdPhoto.Processing.csproj" />
+    <Project Path="src/IdPhoto.Tests/IdPhoto.Tests.csproj" />
+    <Project Path="src/IdPhoto.Web/IdPhoto.Web.csproj" />
+  </Folder>
+</Solution>

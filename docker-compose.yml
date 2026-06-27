@@ -1,0 +1,19 @@
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-idphoto_dev}
+      POSTGRES_USER: ${POSTGRES_USER:-idphoto}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-idphoto}
+    ports:
+      - "5432:5432"
+    volumes:
+      - idphoto_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-idphoto} -d ${POSTGRES_DB:-idphoto_dev}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  idphoto_postgres_data:

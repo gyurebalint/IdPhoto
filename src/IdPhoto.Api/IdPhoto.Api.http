@@ -1,0 +1,6 @@
+@IdPhoto.Api_HostAddress = http://localhost:5216
+
+GET {{IdPhoto.Api_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###
