@@ -325,40 +325,29 @@ Goal: make the app useful as an assisted manual Hungarian ID-photo tool, not jus
 Core UX:
 
 ```text
-upload -> crop with ID-photo guides -> warnings -> result page -> digital + print sheet outputs
+upload/start -> crop with ID-photo guides -> deterministic warnings -> clearer result/review area -> digital + print sheet outputs
 ```
 
-The user still controls the crop. The app provides visual guides, warnings, and result-page clarity, but it does not automatically solve the photo.
+Milestone 2 is feature-first, not a full UI rebuild. Keep the current simple flow for now:
 
-Likely work:
+- no job: upload/start mode
+- job exists: crop/review workspace
+- preview/output exists: result/download section becomes visible
 
-- Add Hungarian ID / passport-style 35x45 mm document preset.
-- Add crop UI rule overlays:
-  - 35:45 frame
-  - head height guide
-  - eye line guide
-  - top margin guide
-  - center line
-- Add manual correction guidance:
-  - move face higher
-  - crop is too tight
-  - face may be too small
-  - image may be too low resolution
-- Add basic quality checks:
-  - input resolution
-  - output resolution
-  - crop dimensions
-  - aspect ratio
-  - simple blur/sharpness heuristic if cheap
-  - simple brightness/contrast heuristic if cheap
-- Add a persistent result page:
-  - document type
-  - warnings/problems
-  - digital output availability
-  - 10x15 print sheet availability
-  - return-to-job URL
-- Improve mobile crop UX so it feels like an official ID photo positioning tool.
-- Optionally add face detection only as a non-blocking helper if cheap/simple.
+The user still controls the crop. The app provides official-feeling visual guides, deterministic warnings, progress feedback, and result clarity, but it does not automatically solve the photo.
+
+Deterministic warnings come first. These warnings use image metadata, crop dimensions, output dimensions, simple pixel analysis, and job state. They do not require face detection or AI. Examples:
+
+- original image may be too small
+- selected crop may be too small for a clean output
+- crop is close to the source image edge
+- image may be too dark or too bright
+- image may be blurry if a cheap sharpness heuristic is good enough
+- downloads were generated from an older crop and should be refreshed
+
+Optional face detection can be investigated later as a non-blocking helper, but Milestone 2 must still work without it.
+
+Future payment UX note: when payment arrives in Milestone 3, the result area may expand/slide down into payment options instead of always navigating to a separate payment page. Do not build payment in Milestone 2.
 
 Explicitly excluded from Milestone 2:
 
@@ -372,6 +361,259 @@ Explicitly excluded from Milestone 2:
 - full compliance scoring
 
 Done means the user still manually positions the photo, but the app guides them like an ID-photo-specific tool rather than a generic cropper.
+
+## Milestone 2 Backlog
+
+### [x] ~~Issue 1: Refresh roadmap and docs for Milestone 2 direction~~
+
+Status: Done
+
+Goal: make the docs reflect the feature-first assisted manual direction before coding.
+
+Tasks:
+
+- Update roadmap wording for deterministic warnings, crop guides, result clarity, and performance timing.
+- Keep payment clearly deferred to Milestone 3.
+- Confirm Milestone 1 remains unchanged.
+- Add any small architecture note only if needed for warnings/result models.
+
+Acceptance criteria:
+
+- Milestone 2 reads as assisted manual tooling, not automation.
+- No payment, AI, or required face detection appears in Milestone 2.
+- The next implementation issue is clear.
+
+Completion notes:
+
+- Updated Milestone 2 to be feature-first instead of a full UI rebuild.
+- Added deterministic warnings, crop guides, result clarity, performance timing, and future inline payment UX notes.
+- Generated the Milestone 2 implementation backlog.
+
+### [x] ~~Issue 2: Add upload and processing progress states~~
+
+Status: Done
+
+Goal: make the app feel responsive after file selection and during generation.
+
+Tasks:
+
+- Replace generic busy text with specific states such as uploading, preparing photo, saving crop, generating preview, generating digital JPG, and generating print sheet.
+- Show the current state near the action that triggered it.
+- Keep the UI usable on mobile.
+
+Acceptance criteria:
+
+- Selecting a file gives immediate visible feedback.
+- Long operations no longer look like the app is frozen.
+- Existing upload, preview, and download flow still works.
+
+Completion notes:
+
+- Added specific progress messages for loading jobs, preparing/uploading photos, saving crop, generating preview, generating digital JPG, generating print sheet, and starting downloads.
+- Progress messages render near the upload input, preview action, or output action that triggered the work.
+- Kept the existing manual crop and output flow unchanged.
+
+### [x] ~~Issue 3: Add structured quality warning contracts~~
+
+Status: Done
+
+Goal: create a shared warning model that API and Web can use consistently.
+
+Tasks:
+
+- Add warning DTOs/contracts with code, severity, message, and related area.
+- Add warning collection to the job response.
+- Keep warnings non-blocking in Milestone 2.
+
+Acceptance criteria:
+
+- API can return warnings with a job.
+- Web can render warnings without hard-coded private response shapes.
+- Existing clients still deserialize job responses.
+
+Completion notes:
+
+- Added shared quality warning contracts with code, severity, message, and related area.
+- Added a warning collection to `PhotoJobResponse` without changing its existing constructor.
+- API now returns the warning collection, currently empty until deterministic rules are added.
+- Web renders warning rows from the shared contract when warnings are present.
+
+### [x] ~~Issue 4: Implement deterministic crop and resolution warnings~~
+
+Status: Done
+
+Goal: provide useful guidance without face detection.
+
+Tasks:
+
+- Warn when original image dimensions are below useful thresholds.
+- Warn when selected crop dimensions are small.
+- Warn when crop is close to the source image edge.
+- Warn when outputs were generated from an older crop.
+- Add unit tests for warning rules.
+
+Acceptance criteria:
+
+- Warnings are repeatable for the same job state.
+- Warnings do not block preview or downloads.
+- Tests cover normal, warning, and boundary cases.
+
+Completion notes:
+
+- Added deterministic warning evaluation for original image resolution, selected crop print resolution, high-resolution digital upscaling, crop near the source edge, and stale digital/print-sheet outputs.
+- Split crop resolution feedback into a 300 DPI print warning and a softer informational note for crops that are print-ready but below the high-resolution digital target.
+- Added `CropUpdatedAtUtc` so stale output warnings can compare generated files against the latest saved crop.
+- API responses now include evaluated non-blocking warnings.
+- Added unit tests covering normal, warning, boundary, and stale-output cases.
+
+### [x] ~~Issue 5: Add basic brightness and sharpness analysis~~
+
+Status: Done
+
+Goal: add cheap image-quality hints if they are reliable enough.
+
+Tasks:
+
+- Add simple brightness/contrast analysis using SkiaSharp pixel data.
+- Add a simple blur/sharpness heuristic if implementation stays lightweight.
+- Return warnings for very dark, very bright, low-contrast, or blurry images.
+- Keep thresholds conservative to avoid noisy warnings.
+
+Acceptance criteria:
+
+- Synthetic image tests cover dark, bright, and normal images.
+- Sharpness warning is included only if the heuristic is stable enough.
+- No AI, cloud API, or face detection dependency is introduced.
+
+Completion notes:
+
+- Added SkiaSharp-based image analysis for average brightness, contrast, and a simple Laplacian sharpness heuristic.
+- Added conservative warnings for very dark, very bright, low-contrast, and possibly blurry images.
+- Image analysis is best-effort and does not block job responses if analysis fails.
+- Added synthetic image tests for dark, bright, low-contrast, and low-sharpness warning behavior.
+
+### [x] ~~Issue 6: Add official-feeling crop guide overlays~~
+
+Status: Done
+
+Goal: make the cropper feel like an ID-photo positioning tool instead of a generic crop rectangle.
+
+Tasks:
+
+- Add center line, eye-line band, top-margin guide, and head-height guide overlays.
+- Keep the 35:45 frame draggable and resizable.
+- Make guides visual aids only; do not require face detection.
+
+Acceptance criteria:
+
+- Guides scale with the crop rectangle.
+- Guides remain readable on mobile.
+- Crop behavior remains unchanged.
+
+Completion notes:
+
+- Replaced generic rule-of-thirds crop lines with ID-photo guide overlays.
+- Added center line, eye-line band, top-margin marker, and head-height bracket inside the existing crop frame.
+- Softened the guide opacity and added a compact guide key so the overlays read as hints rather than strict requirements.
+- Adjusted the top-space and head-height hints to use 35x45-style crop proportions; they remain manual visual aids, not automatic compliance checks.
+- Kept crop movement and resize behavior unchanged; guides are visual aids only.
+
+### [ ] Issue 7: Improve mobile crop ergonomics
+
+Status: Planned
+
+Goal: make manual positioning easier on phones.
+
+Tasks:
+
+- Improve touch target sizes for crop handles.
+- Reduce accidental movement/resizing problems.
+- Keep crop metrics visible but not dominant.
+- Verify the crop box remains usable on narrow screens.
+
+Acceptance criteria:
+
+- Crop can be moved and resized comfortably on mobile viewport sizes.
+- Text and buttons do not overlap.
+- Existing crop values still map correctly to original image pixels.
+
+### [ ] Issue 8: Add clearer result/review section
+
+Status: Planned
+
+Goal: make generated outputs feel like a real result, not just a preview panel.
+
+Tasks:
+
+- Show document type and 35x45 mm profile.
+- Show warning summary.
+- Show preview, digital output availability, and 10x15 print sheet availability.
+- Keep download actions in the same page for now.
+
+Acceptance criteria:
+
+- User can understand what is ready and what needs attention.
+- Result section can later become or contain an inline payment area.
+- No payment UI is added.
+
+### [ ] Issue 9: Handle output freshness after crop changes
+
+Status: Planned
+
+Goal: avoid stale downloads when the user changes the crop after generating outputs.
+
+Tasks:
+
+- Track whether preview, digital output, and print sheet match the current crop.
+- Regenerate automatically on download or clearly mark stale outputs.
+- Prefer simple latest-crop behavior.
+
+Acceptance criteria:
+
+- Downloads reflect the current crop.
+- User is not misled by old preview/output state.
+- Job response exposes enough state for the Web app to communicate freshness.
+
+### [ ] Issue 10: Add performance timing logs
+
+Status: Planned
+
+Goal: understand whether perceived slowness comes from startup, upload, decode, storage, database, or processing.
+
+Tasks:
+
+- Log timings for upload save, image metadata inspection, crop save, preview generation, digital generation, and print sheet generation.
+- Keep logs structured and not too noisy.
+- Do not add external monitoring yet.
+
+Acceptance criteria:
+
+- Console logs show useful operation durations.
+- Static/framework request noise remains low.
+- Timing logs help diagnose slow first upload versus consistently slow processing.
+
+### [ ] Issue 11: Milestone 2 acceptance pass
+
+Status: Planned
+
+Goal: verify the assisted manual product slice.
+
+Tasks:
+
+- Upload a mobile photo.
+- Confirm progress states appear.
+- Adjust crop with ID-photo guides.
+- Confirm deterministic warnings render.
+- Generate preview and outputs.
+- Confirm result/review section is clear.
+- Confirm downloads use the current crop.
+
+Acceptance criteria:
+
+- App still works end to end locally.
+- Build and tests pass.
+- User gets guidance beyond a generic cropper.
+- No payment or required automation is included.
 
 ## Milestone 3: Paid MVP
 

@@ -38,6 +38,8 @@ public sealed class PhotoJob
 
     public int? CropHeight { get; set; }
 
+    public DateTimeOffset? CropUpdatedAtUtc { get; set; }
+
     public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
 
     public DateTimeOffset UpdatedAtUtc { get; set; } = DateTimeOffset.UtcNow;

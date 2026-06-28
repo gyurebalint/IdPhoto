@@ -22,6 +22,14 @@ public sealed class PhotoFile
 
     public int PixelHeight { get; set; }
 
+    public int? SourceCropX { get; set; }
+
+    public int? SourceCropY { get; set; }
+
+    public int? SourceCropWidth { get; set; }
+
+    public int? SourceCropHeight { get; set; }
+
     public string Sha256 { get; set; } = string.Empty;
 
     public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;

@@ -1,4 +1,5 @@
 using IdPhoto.Api.Data;
+using IdPhoto.Api.Quality;
 using IdPhoto.Api.Storage;
 using IdPhoto.Processing;
 using Microsoft.EntityFrameworkCore;
@@ -40,6 +41,8 @@ builder.Services.AddDbContext<IdPhotoDbContext>(options =>
 builder.Services.Configure<PhotoStorageOptions>(builder.Configuration.GetSection("PhotoStorage"));
 builder.Services.AddSingleton<IPhotoStorage, LocalPhotoStorage>();
 builder.Services.AddSingleton<IPhotoPreviewGenerator, SkiaPhotoPreviewGenerator>();
+builder.Services.AddSingleton<IPhotoQualityAnalyzer, SkiaPhotoQualityAnalyzer>();
+builder.Services.AddSingleton<IPhotoQualityWarningEvaluator, PhotoQualityWarningEvaluator>();
 
 var app = builder.Build();
 

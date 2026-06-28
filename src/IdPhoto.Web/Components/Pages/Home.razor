@@ -30,9 +30,9 @@
                 <p class="message error">@errorMessage</p>
             }
 
-            @if (isBusy)
+            @if (!string.IsNullOrWhiteSpace(uploadProgressMessage))
             {
-                <p class="message">Working...</p>
+                <p class="progress-message" aria-live="polite">@uploadProgressMessage</p>
             }
         </section>
 
@@ -46,9 +46,10 @@
                      style="@CropStageStyle">
                     <img src="@OriginalImageUrl" alt="Uploaded original" />
                     <div class="crop-box" style="@CropBoxStyle">
-                        <span class="rule vertical"></span>
-                        <span class="rule horizontal first"></span>
-                        <span class="rule horizontal second"></span>
+                        <span class="guide center-line"></span>
+                        <span class="guide eye-band"></span>
+                        <span class="guide top-margin"></span>
+                        <span class="guide head-height"></span>
                         <span class="resize-handle top-left" data-handle="top-left"></span>
                         <span class="resize-handle top-right" data-handle="top-right"></span>
                         <span class="resize-handle bottom-left" data-handle="bottom-left"></span>
@@ -56,6 +57,26 @@
                     </div>
                 </div>
                 <p class="message">Drag the 35:45 frame to move it. Drag a corner to resize it while keeping the ratio.</p>
+                <div class="guide-key" aria-label="Crop guide descriptions">
+                    <span><i class="key-line center"></i>Center face</span>
+                    <span><i class="key-line eye"></i>Eyes near band</span>
+                    <span><i class="key-line head"></i>Head-size hint</span>
+                    <span><i class="key-line margin"></i>Top space hint</span>
+                </div>
+
+                @if (HasWarnings)
+                {
+                    <section class="warning-list" aria-label="Photo quality warnings">
+                        <h3>Quality notes</h3>
+                        @foreach (var warning in job.Warnings)
+                        {
+                            <article class="@WarningClass(warning)">
+                                <strong>@WarningSeverityLabel(warning.Severity)</strong>
+                                <span>@warning.Message</span>
+                            </article>
+                        }
+                    </section>
+                }
 
                 <dl class="metrics">
                     <div>
@@ -69,6 +90,10 @@
                 </dl>
 
                 <button class="primary" @onclick="GeneratePreview" disabled="@isBusy">Generate preview</button>
+                @if (!string.IsNullOrWhiteSpace(cropProgressMessage))
+                {
+                    <p class="progress-message" aria-live="polite">@cropProgressMessage</p>
+                }
             </section>
         }
 
@@ -84,6 +109,10 @@
                     <button class="primary" @onclick="DownloadDigitalOutput" disabled="@isBusy">Download digital JPG</button>
                     <button class="secondary" @onclick="DownloadPrintSheet" disabled="@isBusy">Download 10x15 print sheet</button>
                 </div>
+                @if (!string.IsNullOrWhiteSpace(outputProgressMessage))
+                {
+                    <p class="progress-message" aria-live="polite">@outputProgressMessage</p>
+                }
             </section>
         }
     </div>
@@ -98,6 +127,9 @@
 
     private PhotoJobResponse? job;
     private string? errorMessage;
+    private string? uploadProgressMessage;
+    private string? cropProgressMessage;
+    private string? outputProgressMessage;
     private bool isBusy;
     private int cropX;
     private int cropY;
@@ -126,6 +158,8 @@
     private int OriginalWidth => job?.OriginalFile?.PixelWidth ?? 0;
 
     private int OriginalHeight => job?.OriginalFile?.PixelHeight ?? 0;
+
+    private bool HasWarnings => job?.Warnings.Count > 0;
 
     private int MaxCropHeight => OriginalWidth == 0 || OriginalHeight == 0
         ? MinCropHeight
@@ -159,7 +193,9 @@
         }
 
         errorMessage = null;
+        ClearProgressMessages();
         isBusy = true;
+        await SetUploadProgress("Loading saved job...");
 
         try
         {
@@ -190,6 +226,7 @@
         }
         finally
         {
+            ClearProgressMessages();
             isBusy = false;
         }
     }
@@ -210,11 +247,14 @@
     private async Task UploadPhoto()
     {
         errorMessage = null;
+        ClearProgressMessages();
         isBusy = true;
+        await SetUploadProgress("Preparing photo...");
 
         try
         {
             cropperModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "/cropper.js");
+            await SetUploadProgress("Uploading photo...");
             var uploadResult = await cropperModule.InvokeAsync<BrowserUploadResult>(
                 "uploadSelectedPhoto",
                 photoInput,
@@ -237,6 +277,7 @@
                 return;
             }
 
+            await SetUploadProgress("Preparing photo...");
             job = await Api.GetFromJsonAsync<PhotoJobResponse>($"api/photo-jobs/{created.PublicId}");
             SetDefaultCrop();
             initializedCropperForJob = null;
@@ -248,6 +289,7 @@
         }
         finally
         {
+            ClearProgressMessages();
             isBusy = false;
         }
     }
@@ -260,15 +302,17 @@
         }
 
         errorMessage = null;
+        ClearProgressMessages();
         isBusy = true;
 
         try
         {
-            if (!await SaveCurrentCrop())
+            if (!await SaveCurrentCrop(SetCropProgress))
             {
                 return;
             }
 
+            await SetCropProgress("Generating preview...");
             var previewResponse = await Api.PostAsync($"api/photo-jobs/{job.PublicId}/preview", null);
 
             if (!previewResponse.IsSuccessStatusCode)
@@ -285,6 +329,7 @@
         }
         finally
         {
+            ClearProgressMessages();
             isBusy = false;
         }
     }
@@ -297,15 +342,17 @@
         }
 
         errorMessage = null;
+        ClearProgressMessages();
         isBusy = true;
 
         try
         {
-            if (!await SaveCurrentCrop())
+            if (!await SaveCurrentCrop(SetOutputProgress))
             {
                 return;
             }
 
+            await SetOutputProgress("Generating digital JPG...");
             var response = await Api.PostAsync($"api/photo-jobs/{job.PublicId}/digital", null);
 
             if (!response.IsSuccessStatusCode)
@@ -315,6 +362,7 @@
             }
 
             job = await response.Content.ReadFromJsonAsync<PhotoJobResponse>();
+            await SetOutputProgress("Starting download...");
             await TriggerDownload(DigitalDownloadUrl);
         }
         catch (Exception exception)
@@ -323,6 +371,7 @@
         }
         finally
         {
+            ClearProgressMessages();
             isBusy = false;
         }
     }
@@ -335,15 +384,17 @@
         }
 
         errorMessage = null;
+        ClearProgressMessages();
         isBusy = true;
 
         try
         {
-            if (!await SaveCurrentCrop())
+            if (!await SaveCurrentCrop(SetOutputProgress))
             {
                 return;
             }
 
+            await SetOutputProgress("Generating print sheet...");
             var response = await Api.PostAsync($"api/photo-jobs/{job.PublicId}/print-sheet", null);
 
             if (!response.IsSuccessStatusCode)
@@ -353,6 +404,7 @@
             }
 
             job = await response.Content.ReadFromJsonAsync<PhotoJobResponse>();
+            await SetOutputProgress("Starting download...");
             await TriggerDownload(PrintSheetDownloadUrl);
         }
         catch (Exception exception)
@@ -361,17 +413,19 @@
         }
         finally
         {
+            ClearProgressMessages();
             isBusy = false;
         }
     }
 
-    private async Task<bool> SaveCurrentCrop()
+    private async Task<bool> SaveCurrentCrop(Func<string, Task> setProgress)
     {
         if (job is null)
         {
             return false;
         }
 
+        await setProgress("Saving crop...");
         ClampCrop();
         var cropResponse = await Api.PutAsJsonAsync(
             $"api/photo-jobs/{job.PublicId}/crop",
@@ -391,6 +445,37 @@
     {
         cropperModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "/cropper.js");
         await cropperModule.InvokeVoidAsync("triggerFileDownload", url);
+    }
+
+    private Task SetUploadProgress(string message)
+    {
+        uploadProgressMessage = message;
+        return FlushProgress();
+    }
+
+    private Task SetCropProgress(string message)
+    {
+        cropProgressMessage = message;
+        return FlushProgress();
+    }
+
+    private Task SetOutputProgress(string message)
+    {
+        outputProgressMessage = message;
+        return FlushProgress();
+    }
+
+    private async Task FlushProgress()
+    {
+        await InvokeAsync(StateHasChanged);
+        await Task.Yield();
+    }
+
+    private void ClearProgressMessages()
+    {
+        uploadProgressMessage = null;
+        cropProgressMessage = null;
+        outputProgressMessage = null;
     }
 
     private void SetDefaultCrop()
@@ -471,6 +556,26 @@
         }
 
         return (value * 100d / total).ToString("0.####", System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static string WarningClass(QualityWarningResponse warning)
+    {
+        return warning.Severity switch
+        {
+            QualityWarningSeverityDto.Error => "warning-item error",
+            QualityWarningSeverityDto.Warning => "warning-item warning",
+            _ => "warning-item info"
+        };
+    }
+
+    private static string WarningSeverityLabel(QualityWarningSeverityDto severity)
+    {
+        return severity switch
+        {
+            QualityWarningSeverityDto.Error => "Problem",
+            QualityWarningSeverityDto.Warning => "Check",
+            _ => "Note"
+        };
     }
 
     private sealed record BrowserUploadResult(bool Ok, int Status, string Body);

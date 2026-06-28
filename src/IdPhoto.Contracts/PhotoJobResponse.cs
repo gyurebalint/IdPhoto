@@ -16,4 +16,7 @@ public sealed record PhotoJobResponse(
     bool HasPrintSheet,
     DateTimeOffset CreatedAtUtc,
     DateTimeOffset UpdatedAtUtc,
-    string? FailureReason);
+    string? FailureReason)
+{
+    public IReadOnlyList<QualityWarningResponse> Warnings { get; init; } = [];
+}

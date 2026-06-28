@@ -1,5 +1,6 @@
 using IdPhoto.Api.Data;
 using IdPhoto.Api.Domain;
+using IdPhoto.Api.Quality;
 using IdPhoto.Api.Storage;
 using IdPhoto.Contracts;
 using IdPhoto.Processing;
@@ -14,6 +15,7 @@ public sealed class PhotoJobsController(
     IdPhotoDbContext dbContext,
     IPhotoStorage storage,
     IPhotoPreviewGenerator previewGenerator,
+    IPhotoQualityWarningEvaluator warningEvaluator,
     ILogger<PhotoJobsController> logger) : ControllerBase
 {
     private const int MaxUploadBytes = 12 * 1024 * 1024;
@@ -176,13 +178,29 @@ public sealed class PhotoJobsController(
             return BadRequest("Crop rectangle must use the 35:45 aspect ratio.");
         }
 
+        var cropChanged =
+            job.CropX != crop.X ||
+            job.CropY != crop.Y ||
+            job.CropWidth != crop.Width ||
+            job.CropHeight != crop.Height;
+        var statusChanged = job.Status != PhotoJobStatus.CropSelected || job.FailureReason is not null;
+
         job.CropX = crop.X;
         job.CropY = crop.Y;
         job.CropWidth = crop.Width;
         job.CropHeight = crop.Height;
         job.Status = PhotoJobStatus.CropSelected;
-        job.UpdatedAtUtc = DateTimeOffset.UtcNow;
         job.FailureReason = null;
+
+        if (cropChanged)
+        {
+            job.CropUpdatedAtUtc = DateTimeOffset.UtcNow;
+            job.UpdatedAtUtc = job.CropUpdatedAtUtc.Value;
+        }
+        else if (statusChanged)
+        {
+            job.UpdatedAtUtc = DateTimeOffset.UtcNow;
+        }
 
         await dbContext.SaveChangesAsync(cancellationToken);
         logger.LogInformation(
@@ -254,7 +272,8 @@ public sealed class PhotoJobsController(
                 storedPreview.ByteSize,
                 preview.Width,
                 preview.Height,
-                storedPreview.Sha256);
+                storedPreview.Sha256,
+                new CropRectangle(job.CropX.Value, job.CropY.Value, job.CropWidth.Value, job.CropHeight.Value));
 
             if (previewFile.Id == 0)
             {
@@ -356,7 +375,8 @@ public sealed class PhotoJobsController(
                 storedDigital.ByteSize,
                 digital.Width,
                 digital.Height,
-                storedDigital.Sha256);
+                storedDigital.Sha256,
+                new CropRectangle(job.CropX.Value, job.CropY.Value, job.CropWidth.Value, job.CropHeight.Value));
 
             if (digitalFile.Id == 0)
             {
@@ -463,7 +483,8 @@ public sealed class PhotoJobsController(
                 storedPrintSheet.ByteSize,
                 printSheet.Width,
                 printSheet.Height,
-                storedPrintSheet.Sha256);
+                storedPrintSheet.Sha256,
+                new CropRectangle(job.CropX.Value, job.CropY.Value, job.CropWidth.Value, job.CropHeight.Value));
 
             if (printSheetFile.Id == 0)
             {
@@ -568,7 +589,7 @@ public sealed class PhotoJobsController(
             .FirstOrDefaultAsync(job => job.PublicId == publicId, cancellationToken);
     }
 
-    private static PhotoJobResponse ToJobResponse(PhotoJob job)
+    private PhotoJobResponse ToJobResponse(PhotoJob job)
     {
         var crop = job.CropX is null || job.CropY is null || job.CropWidth is null || job.CropHeight is null
             ? null
@@ -590,7 +611,10 @@ public sealed class PhotoJobsController(
             job.PrintSheetFile is not null,
             job.CreatedAtUtc,
             job.UpdatedAtUtc,
-            job.FailureReason);
+            job.FailureReason)
+        {
+            Warnings = warningEvaluator.Evaluate(job)
+        };
     }
 
     private static PhotoFileResponse ToFileResponse(PhotoFile file)
@@ -613,7 +637,8 @@ public sealed class PhotoJobsController(
         long byteSize,
         int pixelWidth,
         int pixelHeight,
-        string sha256)
+        string sha256,
+        CropRectangle? sourceCrop = null)
     {
         file.StoragePath = storagePath;
         file.ContentType = contentType;
@@ -621,11 +646,12 @@ public sealed class PhotoJobsController(
         file.ByteSize = byteSize;
         file.PixelWidth = pixelWidth;
         file.PixelHeight = pixelHeight;
+        file.SourceCropX = sourceCrop?.X;
+        file.SourceCropY = sourceCrop?.Y;
+        file.SourceCropWidth = sourceCrop?.Width;
+        file.SourceCropHeight = sourceCrop?.Height;
         file.Sha256 = sha256;
-        if (file.CreatedAtUtc == default)
-        {
-            file.CreatedAtUtc = DateTimeOffset.UtcNow;
-        }
+        file.CreatedAtUtc = DateTimeOffset.UtcNow;
     }
 
     private static PhotoJobStatusDto ToStatusDto(PhotoJobStatus status)

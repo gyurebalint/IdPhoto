@@ -65,6 +65,18 @@ namespace IdPhoto.Api.Data.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
 
+                    b.Property<int?>("SourceCropHeight")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("SourceCropWidth")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("SourceCropX")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("SourceCropY")
+                        .HasColumnType("integer");
+
                     b.Property<string>("StoragePath")
                         .IsRequired()
                         .HasMaxLength(512)
@@ -93,6 +105,9 @@ namespace IdPhoto.Api.Data.Migrations
 
                     b.Property<int?>("CropHeight")
                         .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("CropUpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<int?>("CropWidth")
                         .HasColumnType("integer");
